@@ -1,0 +1,65 @@
+(function(g){'use strict';
+const enc=new TextEncoder(),X=s=>String(s??'').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
+const XML='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const types='http://schemas.openxmlformats.org/package/2006/content-types';
+const rel='http://schemas.openxmlformats.org/package/2006/relationships';
+const office='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const crcTable=Array.from({length:256},(_,n)=>{let c=n;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;return c>>>0});
+function crc32(a){let c=0xffffffff;for(const v of a)c=crcTable[(c^v)&255]^(c>>>8);return (c^0xffffffff)>>>0}
+function zip(files){const chunks=[],central=[];let offset=0,centralLen=0;
+for(const [name,content] of Object.entries(files)){const fn=enc.encode(name),data=typeof content==='string'?enc.encode(content):content,crc=crc32(data),h=new Uint8Array(30+fn.length),v=new DataView(h.buffer);v.setUint32(0,0x04034b50,true);v.setUint16(4,20,true);v.setUint16(6,0x0800,true);v.setUint32(14,crc,true);v.setUint32(18,data.length,true);v.setUint32(22,data.length,true);v.setUint16(26,fn.length,true);h.set(fn,30);chunks.push(h,data);
+const c=new Uint8Array(46+fn.length),cv=new DataView(c.buffer);cv.setUint32(0,0x02014b50,true);cv.setUint16(4,20,true);cv.setUint16(6,20,true);cv.setUint16(8,0x0800,true);cv.setUint32(16,crc,true);cv.setUint32(20,data.length,true);cv.setUint32(24,data.length,true);cv.setUint16(28,fn.length,true);cv.setUint32(42,offset,true);c.set(fn,46);central.push(c);centralLen+=c.length;offset+=h.length+data.length}
+const end=new Uint8Array(22),v=new DataView(end.buffer);v.setUint32(0,0x06054b50,true);v.setUint16(8,central.length,true);v.setUint16(10,central.length,true);v.setUint32(12,centralLen,true);v.setUint32(16,offset,true);
+const out=new Uint8Array(offset+centralLen+22);let at=0;for(const p of [...chunks,...central,end]){out.set(p,at);at+=p.length}return out}
+function relationships(entries){return XML+'<Relationships xmlns="'+rel+'">'+entries.map(([id,type,target])=>'<Relationship Id="'+id+'" Type="'+office+'/'+type+'" Target="'+target+'"/>').join('')+'</Relationships>'}
+function contentTypes(entries){return XML+'<Types xmlns="'+types+'"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'+entries.map(([path,type])=>'<Override PartName="/'+path+'" ContentType="application/vnd.openxmlformats-officedocument.'+type+'+xml"/>').join('')+'</Types>'}
+function col(i){let n=i+1,s='';while(n){n--;s=String.fromCharCode(65+n%26)+s;n=Math.floor(n/26)}return s}
+function excelStyles(S){ return XML+'<styleSheet xmlns="'+S+'"><fonts count="3"><font><sz val="11"/><name val="Yu Gothic"/></font><font><b/><sz val="19"/><name val="Yu Gothic"/></font><font><b/><sz val="11"/><name val="Yu Gothic"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE6EAF0"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style="thin"><color rgb="FFC4CBD3"/></left><right style="thin"><color rgb="FFC4CBD3"/></right><top style="thin"><color rgb="FFC4CBD3"/></top><bottom style="thin"><color rgb="FFC4CBD3"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment wrapText="1" vertical="center"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyAlignment="1" applyFont="1"><alignment horizontal="center" vertical="center"/></xf><xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyAlignment="1" applyFont="1" applyFill="1" applyBorder="1"><alignment wrapText="1" vertical="center"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyAlignment="1" applyBorder="1"><alignment wrapText="1" vertical="center"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';}
+function excel(d){
+ if(d.kind==='resume')return resumeExcel(d);
+ const rows=[];const add=(values,style=0)=>rows.push({values,style});
+ add([d.title],1);if(d.subtitle)add([d.subtitle]);for(const f of d.fields)add(f,0);add([]);if(d.columns.length){add(d.columns,2);for(const row of d.rows)add(row,3)}if(d.notes){add([]);for(const line of d.notes.split('\n'))add([line])}const width=Math.max(2,d.columns.length);
+ const S='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+ const rowXML=rows.map((r,i)=>'<row r="'+(i+1)+'" ht="'+(r.style===1?30:r.style===2?24:21)+'" customHeight="1">'+r.values.map((val,j)=>'<c r="'+col(j)+(i+1)+'" s="'+r.style+'" t="inlineStr"><is><t xml:space="preserve">'+X(val)+'</t></is></c>').join('')+'</row>').join('');
+ const sheet=XML+'<worksheet xmlns="'+S+'">'+(d.kind==='shift'?'<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>':'')+'<sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="21"/><cols>'+Array.from({length:width},(_,i)=>'<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+(d.kind==='shift'?(i===0?16:5.5):(i===0?24:20))+'" customWidth="1"/>').join('')+'</cols><sheetData>'+rowXML+'</sheetData><mergeCells count="1"><mergeCell ref="A1:'+col(width-1)+'1"/></mergeCells><pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.2" footer="0.2"/>'+(d.kind==='shift'?'<pageSetup paperSize="8" orientation="landscape" fitToWidth="1" fitToHeight="1"/>':'')+'</worksheet>';
+ const styles=excelStyles(S);
+ return zip({'[Content_Types].xml':contentTypes([['xl/workbook.xml','spreadsheetml.sheet.main'],['xl/worksheets/sheet1.xml','spreadsheetml.worksheet'],['xl/styles.xml','spreadsheetml.styles']]),'_rels/.rels':relationships([['rId1','officeDocument','xl/workbook.xml']]),'xl/workbook.xml':XML+'<workbook xmlns="'+S+'" xmlns:r="'+office+'"><sheets><sheet name="原本" sheetId="1" r:id="rId1"/></sheets></workbook>','xl/_rels/workbook.xml.rels':relationships([['rId1','worksheet','worksheets/sheet1.xml'],['rId2','styles','styles.xml']]),'xl/worksheets/sheet1.xml':sheet,'xl/styles.xml':styles});
+}
+function resumeExcel(d){
+ const S='http://schemas.openxmlformats.org/spreadsheetml/2006/main',f=i=>d.fields[i]?.[1]||'';
+ function sheetBuilder(){let rows=[],merges=[];
+ function row(height,values=[]){rows.push({height,values});return rows.length}
+ function cell(r,c,v,style=3){rows[r-1].values.push({c,v,style})}
+ function merge(r,c1,c2,endRow=r){if(c1!==c2||r!==endRow)merges.push(col(c1)+r+':'+col(c2)+endRow)}
+ function section(text){const r=row(24);cell(r,0,text,2);merge(r,0,5);return r}
+ function full(label,value,height=24){const r=row(height);cell(r,0,label,2);merge(r,0,1);cell(r,2,value);merge(r,2,5);return r}
+ function grid(values){const r=row(22);cell(r,0,values[0],3);cell(r,1,values[1],3);cell(r,2,values[2],3);merge(r,2,5);return r}
+ function header(text){const r=row(23);cell(r,0,'年',2);cell(r,1,'月',2);cell(r,2,text,2);merge(r,2,5)}
+ function build(){const rowxml=rows.map((r,i)=>'<row r="'+(i+1)+'" ht="'+r.height+'" customHeight="1">'+r.values.sort((a,b)=>a.c-b.c).map(c=>'<c r="'+col(c.c)+(i+1)+'" s="'+c.style+'" t="inlineStr"><is><t xml:space="preserve">'+X(c.v)+'</t></is></c>').join('')+'</row>').join('');
+ return XML+'<worksheet xmlns="'+S+'"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews><sheetFormatPr defaultRowHeight="22"/><cols>'+[9,9,16,16,16,16].map((w,i)=>'<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+w+'" customWidth="1"/>').join('')+'</cols><sheetData>'+rowxml+'</sheetData><mergeCells count="'+merges.length+'">'+merges.map(ref=>'<mergeCell ref="'+ref+'"/>').join('')+'</mergeCells><pageMargins left="0.35" right="0.35" top="0.4" bottom="0.4" header="0.1" footer="0.1"/><pageSetup paperSize="9" orientation="portrait" fitToWidth="1" fitToHeight="1"/></worksheet>'}
+ return {row,cell,merge,section,full,grid,header,build}}
+ const a=sheetBuilder();let r=a.row(25);a.cell(r,0,f(0)+' 現在',0);a.merge(r,0,5);
+ const labels=['ふりがな','氏名','生年月日（満年齢）','性別（任意）'];for(let i=0;i<4;i++){r=a.row(i===1?36:24);a.cell(r,0,labels[i],2);a.merge(r,0,1);a.cell(r,2,f(i+1));a.merge(r,2,3);if(i===0){a.cell(r,4,'写真貼付欄\n縦4cm×横3cm',3);a.merge(r,4,5,r+3)}}
+ for(const [label,value] of [['現住所ふりがな',f(6)],['現住所（〒）',f(5)],['電話番号',f(7)],['メール',f(8)],['連絡先ふりがな',f(10)],['連絡先（〒）',f(9)],['連絡先電話',f(11)]])a.full(label,value,label.includes('〒')?34:22);
+ a.header('学歴・職歴');d.rows.slice(0,12).forEach(a.grid);
+ const b=sheetBuilder();if(d.rows.length>12){b.header('学歴・職歴（続き）');d.rows.slice(12).forEach(b.grid)}
+ b.header('免許・資格');(d.qualifications||[]).forEach(b.grid);b.section('志望動機・自己PR');r=b.row(110);b.cell(r,0,d.motivation||'',3);b.merge(r,0,5);b.section('本人希望欄');r=b.row(75);b.cell(r,0,d.preference||'',3);b.merge(r,0,5);
+ return zip({'[Content_Types].xml':contentTypes([['xl/workbook.xml','spreadsheetml.sheet.main'],['xl/worksheets/sheet1.xml','spreadsheetml.worksheet'],['xl/worksheets/sheet2.xml','spreadsheetml.worksheet'],['xl/styles.xml','spreadsheetml.styles']]),'_rels/.rels':relationships([['rId1','officeDocument','xl/workbook.xml']]),'xl/workbook.xml':XML+'<workbook xmlns="'+S+'" xmlns:r="'+office+'"><sheets><sheet name="履歴書 1" sheetId="1" r:id="rId1"/><sheet name="履歴書 2" sheetId="2" r:id="rId2"/></sheets></workbook>','xl/_rels/workbook.xml.rels':relationships([['rId1','worksheet','worksheets/sheet1.xml'],['rId2','worksheet','worksheets/sheet2.xml'],['rId3','styles','styles.xml']]),'xl/worksheets/sheet1.xml':a.build(),'xl/worksheets/sheet2.xml':b.build(),'xl/styles.xml':excelStyles(S)});
+}
+function word(d){const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+ const para=(text,bold=false,size=22,center=false)=>'<w:p><w:pPr>'+ (center?'<w:jc w:val="center"/>':'')+'<w:spacing w:after="100"/></w:pPr><w:r><w:rPr>'+(bold?'<w:b/>':'')+'<w:sz w:val="'+size+'"/></w:rPr><w:t xml:space="preserve">'+X(text)+'</w:t></w:r></w:p>';
+ const cell=(t,header=false,compact=false)=>'<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/>'+(header?'<w:shd w:fill="E6EAF0"/>':'')+'</w:tcPr>'+String(t??'').split('\n').map(v=>para(v,header,compact?16:22)).join('')+'</w:tc>';
+ const table=(rows,head,compact=false)=>'<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>'+['top','left','bottom','right','insideH','insideV'].map(k=>'<w:'+k+' w:val="single" w:sz="4" w:color="CBD1D8"/>').join('')+'</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>'+Array.from({length:Math.max(1,...rows.map(r=>r.length))},(_,i)=>'<w:gridCol w:w="'+(rows[0].length>15?(i===0?1350:Math.floor(21000/(rows[0].length-1))):Math.floor(10000/Math.max(1,rows[0].length)))+'"/>').join('')+'</w:tblGrid>'+rows.map((r,i)=>'<w:tr>'+r.map(t=>cell(t,head&&i===0,compact)).join('')+'</w:tr>').join('')+'</w:tbl>';
+ let body;
+ if(d.kind==='resume'){
+ const f=i=>d.fields[i]?.[1]||'　';
+ body=para(f(0)+' 現在')+table([['ふりがな',f(1),'写真貼付欄'],['氏名',f(2),'縦4cm × 横3cm'],['生年月日（満年齢）',f(3),'必要な場合'],['性別（任意）',f(4),'']],false,true)+table([['現住所ふりがな',f(6)],['現住所（〒）',f(5)],['電話番号',f(7)],['メール',f(8)],['連絡先ふりがな',f(10)],['連絡先（〒）',f(9)],['連絡先電話',f(11)]],false,true)+para('学歴・職歴',true,22)+table([d.columns,...d.rows.slice(0,12)],true,true)+'<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+ if(d.rows.length>12)body+=para('学歴・職歴（続き）',true)+table([d.columns,...d.rows.slice(12)],true,true);
+ body+=para('免許・資格',true)+table([['年','月','免許・資格'],...(d.qualifications||[])],true,true)+para('志望動機・自己PR',true)+table([[d.motivation||'　'],['　'],['　'],['　']],false)+para('本人希望欄',true)+table([[d.preference||'　'],['　'],['　']],false)
+ }else{body=para(d.kind==='shift'?d.title+'　'+d.subtitle:d.title,true,36,true)+(d.kind!=='shift'&&d.subtitle?para(d.subtitle):'')+(d.fields.length?table(d.fields,false,d.kind==='shift'):'')+para('')+(d.columns.length?table([d.columns,...d.rows],true,d.kind==='shift'):'')+(d.notes?para('')+d.notes.split('\n').map(t=>para(t)).join(''):'')}
+ body+=d.kind==='shift'?'<w:sectPr><w:pgSz w:w="23811" w:h="16838" w:orient="landscape"/><w:pgMar w:top="600" w:right="600" w:bottom="600" w:left="600"/></w:sectPr>':'<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="850" w:right="850" w:bottom="850" w:left="850"/></w:sectPr>';
+
+ return zip({'[Content_Types].xml':contentTypes([['word/document.xml','wordprocessingml.document.main']]),'_rels/.rels':relationships([['rId1','officeDocument','word/document.xml']]),'word/document.xml':XML+'<w:document xmlns:w="'+W+'"><w:body>'+body+'</w:body></w:document>'});
+}
+g.DocumentExport={excel,word};if(typeof module!=='undefined')module.exports=g.DocumentExport;
+})(typeof globalThis!=='undefined'?globalThis:this);
